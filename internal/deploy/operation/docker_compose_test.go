@@ -80,6 +80,22 @@ services:
 	})
 }
 
+func TestNewDockerComposeRunOnce(t *testing.T) {
+	op := operation.NewDockerComposeRunOnce("/path/to/compose.yaml", command.LocalHost, "benchmark")
+
+	t.Run("Description includes the service name", func(t *testing.T) {
+		assert.Equal(t, "Run service (benchmark)", op.Description())
+	})
+}
+
+func TestNewDockerComposeDown(t *testing.T) {
+	op := operation.NewDockerComposeDown("/path/to/compose.yaml", command.LocalHost)
+
+	t.Run("Description", func(t *testing.T) {
+		assert.Equal(t, "Remove containers", op.Description())
+	})
+}
+
 func TestNewDockerComposeRun(t *testing.T) {
 	opDefault := operation.NewDockerComposeUp("/path/to/compose.yaml", command.LocalHost, operation.RecreateModeDefault)
 

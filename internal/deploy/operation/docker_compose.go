@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"fmt"
 	"io"
 	"os/exec"
 
@@ -56,6 +57,14 @@ func (p *DockerComposePull) Run(w io.Writer) error {
 
 func NewDockerComposeStop(composeFile string, h command.Host) *DockerCompose {
 	return NewDockerCompose("Stop services", composeFile, h, []string{"stop"})
+}
+
+func NewDockerComposeRunOnce(composeFile string, h command.Host, service string) *DockerCompose {
+	return NewDockerCompose(fmt.Sprintf("Run service (%s)", service), composeFile, h, []string{"run", "--rm", service})
+}
+
+func NewDockerComposeDown(composeFile string, h command.Host) *DockerCompose {
+	return NewDockerCompose("Remove containers", composeFile, h, []string{"down", "-v", "--remove-orphans"})
 }
 
 func NewDockerComposeUp(composeFile string, h command.Host, mode RecreateMode) *DockerCompose {

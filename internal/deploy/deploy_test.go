@@ -145,6 +145,101 @@ func TestNewDeployment(t *testing.T) {
 	})
 }
 
+func TestNewDeploymentRun(t *testing.T) {
+	composeFile := "compose.yaml"
+
+	t.Run("includes transfer operation for remote host", func(t *testing.T) {
+		remoteDest := ssh.NewDestination("user@remote")
+		runOpts := deploy.RunOptions{TargetHost: remoteDest, Service: "benchmark"}
+
+		got, _ := deploy.NewDeploymentRun(composeFile, runOpts)
+
+		remoteHost := command.NewHostFromDestination(remoteDest)
+		localHost := command.LocalHost
+		want := goperation.Sequence{
+			operation.NewDockerComposeBuild(composeFile, localHost),
+			operation.NewDockerComposePull(composeFile, localHost),
+			operation.NewDockerComposePipeTransfer(composeFile, localHost, remoteHost),
+			operation.NewDockerComposeRunOnce(composeFile, remoteHost, "benchmark"),
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("includes registry operations for remote host when enabled", func(t *testing.T) {
+		remoteDest := ssh.NewDestination("user@remote")
+		port := operation.DefaultRegistryPort
+		opts := deploy.RunOptions{
+			TargetHost: remoteDest,
+			Service:    "benchmark",
+			Registry:   &deploy.RegistryConfig{Port: port, UseControlSockets: true},
+		}
+
+		got, _ := deploy.NewDeploymentRun(composeFile, opts)
+
+		remoteHost := command.NewHostFromDestination(remoteDest)
+		localHost := command.LocalHost
+		want := goperation.Sequence{
+			operation.NewDockerComposeBuild(composeFile, localHost),
+			operation.NewDockerComposePull(composeFile, localHost),
+		}
+		want = append(want, operation.NewRunRegistry(port)...)
+		wantTunnelStart, wantSecurityCheck, wantTunnelStop := ssh.NewSSHTunnel(remoteDest, port, opts.Registry.UseControlSockets)
+		want = append(want,
+			wantTunnelStart,
+			wantSecurityCheck,
+			operation.NewRegistryTransfer(composeFile, localHost, remoteHost, port),
+			wantTunnelStop,
+			operation.NewDockerComposeRunOnce(composeFile, remoteHost, "benchmark"),
+		)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("excludes transfer operation for local host", func(t *testing.T) {
+		runOpts := deploy.RunOptions{TargetHost: ssh.PlainLocalhost, Service: "benchmark"}
+
+		got, _ := deploy.NewDeploymentRun(composeFile, runOpts)
+
+		localHost := command.LocalHost
+		want := goperation.Sequence{
+			operation.NewDockerComposeBuild(composeFile, localHost),
+			operation.NewDockerComposePull(composeFile, localHost),
+			operation.NewDockerComposeRunOnce(composeFile, localHost, "benchmark"),
+		}
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("returns an SSH tunnel cleanup operation for remote host", func(t *testing.T) {
+		remoteHost := ssh.NewDestination("user@remote")
+		runOpts := deploy.RunOptions{TargetHost: remoteHost, Service: "benchmark", Registry: &deploy.RegistryConfig{UseControlSockets: true}}
+
+		_, cleanup := deploy.NewDeploymentRun(composeFile, runOpts)
+
+		want := ssh.NewSSHTunnelStop(remoteHost)
+		assert.Equal(t, want, cleanup)
+	})
+
+	t.Run("does not return an SSH tunnel cleanup operation for local host", func(t *testing.T) {
+		runOpts := deploy.RunOptions{TargetHost: ssh.PlainLocalhost, Service: "benchmark", Registry: &deploy.RegistryConfig{}}
+
+		_, cleanup := deploy.NewDeploymentRun(composeFile, runOpts)
+
+		var want goperation.Operation = nil
+		assert.Equal(t, want, cleanup)
+	})
+}
+
+func TestNewDeploymentDown(t *testing.T) {
+	composeFile := "compose.yaml"
+	remoteDest := ssh.NewDestination("user@remote")
+
+	got := deploy.NewDeploymentDown(composeFile, remoteDest)
+
+	want := goperation.Sequence{
+		operation.NewDockerComposeDown(composeFile, command.NewHostFromDestination(remoteDest)),
+	}
+	assert.Equal(t, want, got)
+}
+
 func TestDeployment(t *testing.T) {
 	testutil.RequireDocker(t)
 
@@ -179,6 +274,27 @@ services:
 
 			require.NoError(t, err)
 			testutil.AssertContainersRunning(t, remoteDockerHost, composeFilePath)
+		})
+
+		t.Run("runs a single service to completion and tears down", func(t *testing.T) {
+			remoteDockerHost := ssh.NewDestination(container.SSHDestination)
+			tmpDir := t.TempDir()
+			composeFilePath := filepath.Join(tmpDir, "compose.yaml")
+			composeFileContent := fmt.Sprintf(`
+name: %s
+services:
+  one-shot:
+    image: busybox
+    command: ["echo", "hello from run"]
+`, testutil.TestProjectName(t))
+			testutil.RequireWriteFile(t, composeFilePath, composeFileContent)
+			t.Cleanup(func() { testutil.ForceComposeDown(t, composeFilePath) })
+
+			runOpts := deploy.RunOptions{TargetHost: remoteDockerHost, Service: "one-shot"}
+			d, _ := deploy.NewDeploymentRun(composeFilePath, runOpts)
+			require.NoError(t, d.Run(os.Stdout))
+
+			require.NoError(t, deploy.NewDeploymentDown(composeFilePath, remoteDockerHost).Run(os.Stdout))
 		})
 	})
 }
